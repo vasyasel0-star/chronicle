@@ -97,7 +97,7 @@
   "chronicle.set.dim": "Затемнять игру позади",
   "chronicle.set.on": "Вкл",
   "chronicle.set.off": "Выкл",
-  "chronicle.set.hint": "Клик: следующее значение, ПКМ: предыдущее",
+  "chronicle.set.hint": "Клик / колесо / стрелки ← →: изменить значение, ПКМ: назад. ↑ ↓ — выбор строки",
   "chronicle.color.amber": "Янтарный",
   "chronicle.color.red": "Красный",
   "chronicle.color.green": "Зелёный",
@@ -202,5 +202,6 @@
   "chronicle.srch.dropped": "выброшено",
   "chronicle.srch.killed": "убито",
   "chronicle.srch.killed_by": "убил вас",
-  "chronicle.set.round": "Скруглённые углы"
+  "chronicle.set.round": "Скруглённые углы",
+  "chronicle.set.ui_scale": "Размер окна"
 }

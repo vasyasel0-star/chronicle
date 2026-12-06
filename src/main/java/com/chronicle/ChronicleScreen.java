@@ -1,6 +1,9 @@
 package com.chronicle;
 
+import com.mojang.blaze3d.platform.Window;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +35,10 @@ public class ChronicleScreen extends Screen {
     private static final int GREEN_FULL = 0xFF46C37B;
     private static final int LINE = 0xFF555B63;
 
-    private static final int SIDE = 128;
+    private int side = 128;
+    private float titleScale = 1.6f;
+    private int tabPad = 14;
+    private int setSel = 0;
     private static final int HEAD = 42;
     private static final int TAB_H = 16;
     private static final int CHIP_H = 16;
@@ -100,6 +106,49 @@ public class ChronicleScreen extends Screen {
         this.advMode = scope == ADV;
     }
 
+    private float us = 1f;
+
+    // Ванильный enableScissor не знает про наш масштаб (pose.scale) и режет по-старому — отсюда «разорванный» экран.
+    // Поэтому границы обрезки считаем сами, в пикселях окна, с учётом масштаба; вложенные области пересекаются.
+    private final ArrayDeque<int[]> clips = new ArrayDeque<>();
+
+    private void clipOn(GuiGraphics g, int x1, int y1, int x2, int y2) {
+        int[] r = {x1, y1, x2, y2};
+        int[] t = clips.peek();
+        if (t != null) {
+            r[0] = Math.max(r[0], t[0]);
+            r[1] = Math.max(r[1], t[1]);
+            r[2] = Math.min(r[2], t[2]);
+            r[3] = Math.min(r[3], t[3]);
+        }
+        clips.push(r);
+        applyClip(g, r);
+    }
+
+    private void clipOff(GuiGraphics g) {
+        if (!clips.isEmpty()) clips.pop();
+        int[] t = clips.peek();
+        if (t == null) {
+            g.flush();
+            RenderSystem.disableScissor();
+        } else {
+            applyClip(g, t);
+        }
+    }
+
+    private void applyClip(GuiGraphics g, int[] r) {
+        g.flush();
+        Window w = minecraft.getWindow();
+        double k = us * w.getGuiScale();
+        int fx1 = (int) Math.round(r[0] * k);
+        int fx2 = (int) Math.round(r[2] * k);
+        int fy1 = (int) Math.round(r[1] * k);
+        int fy2 = (int) Math.round(r[3] * k);
+        RenderSystem.enableScissor(fx1, w.getHeight() - fy2, Math.max(0, fx2 - fx1), Math.max(0, fy2 - fy1));
+    }
+    private int realW;
+    private int realH;
+
     @Override
     protected void init() {
         if (minecraft != null && minecraft.player == null) {
@@ -109,13 +158,9 @@ public class ChronicleScreen extends Screen {
                 sel = 0;
             }
         }
-        pw = Math.min(width - 16, 480);
-        ph = Math.min(height - 16, 320);
-        px = (width - pw) / 2;
-        py = (height - ph) / 2;
-
-        layoutTabs();
-        box = new EditBox(font, closeX() - 3 - 150, py + 29, 150, 12, Component.empty());
+        box = null;
+        relayout();
+        box = new EditBox(font, boxX(), py + 29, boxW(), 12, Component.empty());
         box.setMaxLength(40);
         box.setHint(Component.translatable("chronicle.search.hint"));
         box.setValue(query);
@@ -128,6 +173,37 @@ public class ChronicleScreen extends Screen {
         addWidget(box);
         ClientEvents.requestStats();
         rebuild();
+    }
+
+    private int boxW() {
+        return Math.max(50, Math.min(150, pw - 130));
+    }
+
+    private int boxX() {
+        return closeX() - 3 - boxW();
+    }
+
+    /**
+     * Пересчитывает размеры и положение всего окна по текущему масштабу из настроек.
+     * Вызывается из init() и сразу после смены размера окна в настройках — перезапуск не нужен.
+     */
+    private void relayout() {
+        us = Theme.scale();
+        realW = minecraft.getWindow().getGuiScaledWidth();
+        realH = minecraft.getWindow().getGuiScaledHeight();
+        width = Math.max(120, Math.round(realW / us));
+        height = Math.max(90, Math.round(realH / us));
+        pw = Math.max(110, Math.min(width - 16, 480));
+        ph = Math.max(80, Math.min(height - 16, 320));
+        px = (width - pw) / 2;
+        py = (height - ph) / 2;
+        side = Mth.clamp(pw * 27 / 100, 76, 128);
+        layoutTabs();
+        if (box != null) {
+            box.setX(boxX());
+            box.setY(py + 29);
+            box.setWidth(boxW());
+        }
     }
 
     /** Вкладки зависят от режима: у достижений свой набор, у статистики свой. */
@@ -150,14 +226,26 @@ public class ChronicleScreen extends Screen {
             tabScopes = new int[] {WORLD, ALL, SET, ADV};
             linkTab = 3;
         }
-        tabX = new int[tabLabels.length];
-        tabW = new int[tabLabels.length];
-        int x = px + pw - 12 - TAB_H - 6; // справа от вкладок остаётся место под крестик
-        for (int i = tabLabels.length - 1; i >= 0; i--) {
-            tabW[i] = font.width(tabLabels[i]) + 14;
-            x -= tabW[i];
-            tabX[i] = x;
-            x -= 3;
+        int n = tabLabels.length;
+        tabX = new int[n];
+        tabW = new int[n];
+        int right = px + pw - 12 - TAB_H - 6; // справа от вкладок остаётся место под крестик
+        int titleW = font.width(screenTitle().copy().withStyle(ChatFormatting.BOLD));
+        int[] pads = {14, 10, 8, 6, 4};
+        float[] scales = {1.6f, 1.3f, 1.0f, 1.0f, 0f};
+        for (int k = 0; k < pads.length; k++) {
+            int x = right;
+            for (int i = n - 1; i >= 0; i--) {
+                tabW[i] = font.width(tabLabels[i]) + pads[k];
+                x -= tabW[i];
+                tabX[i] = x;
+                x -= 3;
+            }
+            int titleEnd = px + 12 + Math.round(titleW * scales[k]);
+            titleScale = scales[k];
+            tabPad = pads[k];
+            // вкладки не должны наезжать на заголовок и вылезать за левый край окна
+            if (x + 3 >= titleEnd + 8 && x + 3 >= px + 4) break;
         }
     }
 
@@ -189,7 +277,7 @@ public class ChronicleScreen extends Screen {
     // ---------- геометрия ----------
 
     private int cx() {
-        return px + SIDE + 12;
+        return px + side + 12;
     }
 
     private int cy() {
@@ -197,7 +285,7 @@ public class ChronicleScreen extends Screen {
     }
 
     private int cw() {
-        return pw - SIDE - 12 - 14;
+        return pw - side - 12 - 14;
     }
 
     private boolean chipsOn() {
@@ -293,19 +381,26 @@ public class ChronicleScreen extends Screen {
         panX = Mth.clamp(panX, 0.0, (double) maxPanX);
     }
 
-    /** Прямоугольник со срезанными (скруглёнными) углами по флагам. */
+    /** Скруглённый прямоугольник: радиус берётся из общей настройки темы, углы включаются флагами. */
     private static void rr(GuiGraphics g, int x1, int y1, int x2, int y2, int c,
                            boolean tl, boolean tr, boolean bl, boolean br) {
-        if (y2 - y1 < 8) {
+        int r = Math.min(Theme.radius(), Math.min(x2 - x1, y2 - y1) / 2);
+        if (r <= 0) {
             g.fill(x1, y1, x2, y2, c);
             return;
         }
-        g.fill(x1, y1 + 3, x2, y2 - 3, c);
-        for (int i = 0; i < 3; i++) {
-            int in = 3 - i;
+        g.fill(x1, y1 + r, x2, y2 - r, c);
+        for (int i = 0; i < r; i++) {
+            double dy = r - i - 0.5;
+            int in = (int) Math.round(r - Math.sqrt(r * r - dy * dy));
             g.fill(x1 + (tl ? in : 0), y1 + i, x2 - (tr ? in : 0), y1 + i + 1, c);
             g.fill(x1 + (bl ? in : 0), y2 - i - 1, x2 - (br ? in : 0), y2 - i, c);
         }
+    }
+
+    /** Скруглённая плашка со всеми углами. */
+    private static void box(GuiGraphics g, int x1, int y1, int x2, int y2, int c) {
+        rr(g, x1, y1, x2, y2, c, true, true, true, true);
     }
 
     private int onAccent() {
@@ -370,14 +465,25 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics g, int mx, int my, float partial) {
-        if (Theme.cfg().dim) g.fillGradient(0, 0, width, height, 0xC0101010, 0xD0000000);
+        // фон рисуется в render() в реальных координатах, до масштабирования
     }
 
     @Override
     public void render(GuiGraphics g, int mx, int my, float partial) {
+        if (Theme.dim()) {
+            g.fillGradient(0, 0, realW, realH, 0xC0101010, 0xD0000000);
+        }
+        g.pose().pushPose();
+        g.pose().scale(us, us, 1f);
+        renderScaled(g, Math.round(mx / us), Math.round(my / us), partial);
+        g.pose().popPose();
+    }
+
+    private void renderScaled(GuiGraphics g, int mx, int my, float partial) {
+        clips.clear();
         super.render(g, mx, my, partial);
 
-        boolean rd = Theme.cfg().round;
+        boolean rd = Theme.round();
         rr(g, px - 1, py - 1, px + pw + 1, py + ph + 1, Theme.border(), rd, rd, rd, rd);
         rr(g, px, py, px + pw, py + ph, Theme.shade(0f), rd, rd, rd, rd);
 
@@ -417,29 +523,30 @@ public class ChronicleScreen extends Screen {
         else if (phase < 2 * pause + run) off = over;
         else off = over - (int) ((phase - 2 * pause - run) / 30);
         off = Mth.clamp(off, 0, over);
-        g.enableScissor(x, y - 1, x + w, y + 10);
+        clipOn(g, x, y - 1, x + w, y + 10);
         g.drawString(font, Language.getInstance().getVisualOrder(c), x - off, y, color, false);
-        g.disableScissor();
+        clipOff(g);
     }
 
     private void renderHeader(GuiGraphics g, int mx, int my) {
-        boolean rd = Theme.cfg().round;
+        boolean rd = Theme.round();
         rr(g, px, py, px + pw, py + HEAD, Theme.shade(0.05f), rd, rd, false, false);
         g.fill(px, py + HEAD, px + pw, py + HEAD + 1, Theme.accent());
-        rr(g, px, py, px + 3, py + HEAD, Theme.accent(), rd, false, false, false);
 
-        PoseStack ps = g.pose();
-        ps.pushPose();
-        ps.translate(px + 12, py + 8, 0);
-        ps.scale(1.6f, 1.6f, 1f);
-        g.drawString(font, screenTitle().copy().withStyle(ChatFormatting.BOLD), 0, 0, Theme.accent(), true);
-        ps.popPose();
+        if (titleScale > 0f) {
+            PoseStack ps = g.pose();
+            ps.pushPose();
+            ps.translate(px + 12, py + 8, 0);
+            ps.scale(titleScale, titleScale, 1f);
+            g.drawString(font, screenTitle().copy().withStyle(ChatFormatting.BOLD), 0, 0, Theme.accent(), true);
+            ps.popPose();
+        }
 
-        if (!searchOpen) g.drawString(font, subtitle(), px + 12, py + 28, DIM, false);
+        if (!searchOpen) drawText(g, subtitle(), px + 12, py + 28, closeX() - px - 20, DIM, false);
 
         if (scope != SET) {
             boolean lh = inside(mx, my, closeX(), py + 29, TAB_H, 12);
-            g.fill(closeX(), py + 29, closeX() + TAB_H, py + 41,
+            box(g, closeX(), py + 29, closeX() + TAB_H, py + 41,
                     searchOpen ? Theme.accent() : lh ? 0xFF2C3139 : 0xFF22262C);
             drawLoupe(g, closeX() + 3, py + 30, searchOpen ? onAccent() : 0xFFD5D8DC);
         }
@@ -447,7 +554,7 @@ public class ChronicleScreen extends Screen {
 
         // крестик закрытия
         boolean xHover = inside(mx, my, closeX(), py + 8, TAB_H, TAB_H);
-        g.fill(closeX(), py + 8, closeX() + TAB_H, py + 8 + TAB_H, xHover ? 0xFFB23A3A : 0xFF22262C);
+        box(g, closeX(), py + 8, closeX() + TAB_H, py + 8 + TAB_H, xHover ? 0xFFB23A3A : 0xFF22262C);
         g.drawString(font, "X", closeX() + (TAB_H - font.width("X")) / 2 + 1, py + 12, WHITE, false);
 
         for (int i = 0; i < tabLabels.length; i++) {
@@ -457,32 +564,32 @@ public class ChronicleScreen extends Screen {
             int x = tabX[i];
             int y = py + 12;
             if (link) { // кнопка перехода в другое окно: контур вместо заливки
-                g.fill(x, y, x + tabW[i], y + TAB_H, Theme.accent());
-                g.fill(x + 1, y + 1, x + tabW[i] - 1, y + TAB_H - 1, hover ? 0xFF2C3139 : 0xFF14161A);
-                g.drawString(font, tabLabels[i], x + 7, y + 4, Theme.accent(), false);
+                box(g, x, y, x + tabW[i], y + TAB_H, Theme.accent());
+                box(g, x + 1, y + 1, x + tabW[i] - 1, y + TAB_H - 1, hover ? 0xFF2C3139 : 0xFF14161A);
+                g.drawString(font, tabLabels[i], x + tabPad / 2, y + 4, Theme.accent(), false);
             } else {
-                g.fill(x, y, x + tabW[i], y + TAB_H, on ? Theme.accent() : hover ? 0xFF2C3139 : 0xFF22262C);
-                g.drawString(font, tabLabels[i], x + 7, y + 4, on ? onAccent() : 0xFFD5D8DC, false);
+                box(g, x, y, x + tabW[i], y + TAB_H, on ? Theme.accent() : hover ? 0xFF2C3139 : 0xFF22262C);
+                g.drawString(font, tabLabels[i], x + tabPad / 2, y + 4, on ? onAccent() : 0xFFD5D8DC, false);
             }
         }
     }
 
     private void renderSidebar(GuiGraphics g, int mx, int my) {
-        rr(g, px, py + HEAD + 1, px + SIDE, py + ph, Theme.shade(-0.2f), false, false, Theme.cfg().round, false);
-        g.fill(px + SIDE, py + HEAD + 1, px + SIDE + 1, py + ph, Theme.shade(0.1f));
+        rr(g, px, py + HEAD + 1, px + side, py + ph, Theme.shade(-0.2f), false, false, Theme.round(), false);
+        g.fill(px + side, py + HEAD + 1, px + side + 1, py + ph, Theme.shade(0.1f));
 
         for (int i = 0; i < pages.size(); i++) {
             int x = px + 6;
             int y = py + HEAD + 8 + i * 22;
             if (y + 20 > py + ph) break;
-            int w = SIDE - 12;
+            int w = side - 12;
             boolean on = i == sel;
             boolean hover = inside(mx, my, x, y, w, 20);
             if (on) {
-                g.fill(x, y, x + w, y + 20, Theme.accentFill());
-                g.fill(x, y, x + 2, y + 20, Theme.accent());
+                box(g, x, y, x + w, y + 20, Theme.accentFill());
+                rr(g, x, y, x + 3, y + 20, Theme.accent(), true, false, true, false);
             } else if (hover) {
-                g.fill(x, y, x + w, y + 20, 0x20FFFFFF);
+                box(g, x, y, x + w, y + 20, 0x20FFFFFF);
             }
             PageBuilder.Page p = pages.get(i);
             int tx = x + 9;
@@ -501,8 +608,13 @@ public class ChronicleScreen extends Screen {
     }
 
     private Component styleLabel() {
-        return Component.translatable("chronicle.adv.view").append(": ")
+        Component full = Component.translatable("chronicle.adv.view").append(": ")
                 .append(Component.translatable("chronicle.style." + Theme.STYLE_KEYS[style()]));
+        int chipsEnd = chipX(CHIPS.length);
+        if (cx() + cw() - (font.width(full) + 14) < chipsEnd + 4) {
+            return Component.translatable("chronicle.style." + Theme.STYLE_KEYS[style()]);
+        }
+        return full;
     }
 
     private int styleW() {
@@ -519,12 +631,13 @@ public class ChronicleScreen extends Screen {
             int w = font.width(CHIPS[i]) + 14;
             boolean on = i == advFilter;
             boolean hover = inside(mx, my, chipX(i), cy(), w, CHIP_H);
-            g.fill(chipX(i), cy(), chipX(i) + w, cy() + CHIP_H,
+            box(g, chipX(i), cy(), chipX(i) + w, cy() + CHIP_H,
                     on ? Theme.accent() : hover ? 0xFF2C3139 : 0xFF22262C);
             g.drawString(font, CHIPS[i], chipX(i) + 7, cy() + 4, on ? onAccent() : 0xFFD5D8DC, false);
         }
         boolean hover = inside(mx, my, styleX(), cy(), styleW(), CHIP_H);
-        g.fill(styleX(), cy(), styleX() + styleW(), cy() + CHIP_H, hover ? 0xFF3A414B : 0xFF2C3139);
+        box(g, styleX(), cy(), styleX() + styleW(), cy() + CHIP_H, Theme.accent());
+        box(g, styleX() + 1, cy() + 1, styleX() + styleW() - 1, cy() + CHIP_H - 1, hover ? 0xFF3A414B : 0xFF2C3139);
         g.drawString(font, styleLabel(), styleX() + 7, cy() + 4, WHITE, false);
     }
 
@@ -543,9 +656,18 @@ public class ChronicleScreen extends Screen {
         int y = top - (int) scroll;
         int alt = 0;
 
-        g.enableScissor(cx, top, cx + cw, top + ch);
+        int si = 0;
+        clipOn(g, cx, top, cx + cw, top + ch);
         for (Row r : rows) {
             int h = rh(r);
+            if (scope == SET && r.kind() == Row.Kind.ROW) {
+                boolean rowHover = inside(mx, my, cx, y, cw, h - 1) && inside(mx, my, cx, top, cw, ch);
+                if (si == setSel || rowHover) {
+                    g.fill(cx, y, cx + cw, y + h - 1, Theme.accentFill());
+                    g.fill(cx, y, cx + 2, y + h - 1, Theme.accent());
+                }
+                si++;
+            }
             if (y + h > top && y < top + ch) {
                 boolean hover = scope == ADV && r.kind() == Row.Kind.CARD
                         && inside(mx, my, cx, y, cw, h - 4) && inside(mx, my, cx, top, cw, ch);
@@ -554,7 +676,7 @@ public class ChronicleScreen extends Screen {
             if (r.kind() == Row.Kind.ROW) alt++;
             y += h;
         }
-        g.disableScissor();
+        clipOff(g);
 
         if (maxScroll > 0) {
             int tx = cx + cw + 3;
@@ -597,13 +719,13 @@ public class ChronicleScreen extends Screen {
     private void drawCard(GuiGraphics g, Row.Card c, int x, int y, int w, int h, boolean hover) {
         int stripe = c.done() ? GREEN_FULL : Theme.accent();
         int bodyH = h - 4;
-        g.fill(x, y, x + w, y + bodyH, hover ? 0x33FFFFFF : 0x1EFFFFFF);
-        g.fill(x, y, x + 3, y + bodyH, stripe);
+        box(g, x, y, x + w, y + bodyH, hover ? 0x33FFFFFF : 0x1EFFFFFF);
+        rr(g, x, y, x + 3, y + bodyH, stripe, true, false, true, false);
 
         int bx = x + 9;
         int by = y + 6;
-        g.fill(bx, by, bx + 26, by + 26, c.done() ? 0xFF2E5A3E : 0xFF3A3F47);
-        g.fill(bx + 1, by + 1, bx + 25, by + 25, 0xFF14161A);
+        box(g, bx, by, bx + 26, by + 26, c.done() ? 0xFF2E5A3E : 0xFF3A3F47);
+        box(g, bx + 1, by + 1, bx + 25, by + 25, 0xFF14161A);
         g.renderItem(c.icon(), bx + 5, by + 5);
 
         int tx = x + 42;
@@ -689,7 +811,7 @@ public class ChronicleScreen extends Screen {
         Map<String, AdvItem> byId = new HashMap<>();
         for (AdvItem a : items()) byId.put(a.id(), a);
 
-        g.enableScissor(vx, top, vx + vw, top + vh);
+        clipOn(g, vx, top, vx + vw, top + vh);
         g.fill(vx, top, vx + vw, top + vh, 0x33000000);
 
         for (AdvItem a : items()) {
@@ -713,7 +835,7 @@ public class ChronicleScreen extends Screen {
             if (hov) hoverId = a.id();
             drawTile(g, a, x, y, NODE, hov || a.id().equals(selId), dimmedByFilter(a));
         }
-        g.disableScissor();
+        clipOff(g);
     }
 
     private AdvItem findItem(String id) {
@@ -731,7 +853,7 @@ public class ChronicleScreen extends Screen {
         g.fill(x, y, x + 3, y + h, Theme.accent());
 
         AdvItem a = findItem(hoverId != null ? hoverId : selId);
-        g.enableScissor(x, y, x + w, y + h);
+        clipOn(g, x, y, x + w, y + h);
         if (a == null) {
             int done = 0;
             int total = 0;
@@ -775,7 +897,7 @@ public class ChronicleScreen extends Screen {
                 }
             }
         }
-        g.disableScissor();
+        clipOff(g);
     }
 
     // ---------- ввод ----------
@@ -813,6 +935,25 @@ public class ChronicleScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double mx, double my, int button) {
+        return released(mx / us, my / us, button);
+    }
+
+    @Override
+    public boolean mouseClicked(double mx, double my, int button) {
+        return clicked(mx / us, my / us, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+        return dragged(mx / us, my / us, button, dx / us, dy / us);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
+        return scrolled(mx / us, my / us, scrollX, scrollY);
+    }
+
+    private boolean released(double mx, double my, int button) {
         draggingBar = false;
         return super.mouseReleased(mx, my, button);
     }
@@ -835,8 +976,7 @@ public class ChronicleScreen extends Screen {
         switchScope(tabScopes[i]);
     }
 
-    @Override
-    public boolean mouseClicked(double mx, double my, int button) {
+    private boolean clicked(double mx, double my, int button) {
         if (button == 0) {
             if (inside(mx, my, closeX(), py + 12, TAB_H, TAB_H)) {
                 onClose();
@@ -863,7 +1003,7 @@ public class ChronicleScreen extends Screen {
                 }
             }
             for (int i = 0; i < pages.size(); i++) {
-                if (inside(mx, my, px + 6, py + HEAD + 8 + i * 22, SIDE - 12, 20)) {
+                if (inside(mx, my, px + 6, py + HEAD + 8 + i * 22, side - 12, 20)) {
                     selectPage(i);
                     return true;
                 }
@@ -878,7 +1018,7 @@ public class ChronicleScreen extends Screen {
                     }
                 }
                 if (inside(mx, my, styleX(), cy(), styleW(), CHIP_H)) {
-                    Theme.cycle(6, 1);
+                    Theme.cycle(Theme.S_STYLE, 1);
                     resetView();
                     rebuild();
                     return true;
@@ -898,8 +1038,8 @@ public class ChronicleScreen extends Screen {
                 boolean hit = my >= y && my < y + h;
                 if (scope == SET && r.kind() == Row.Kind.ROW) {
                     if (hit) {
-                        Theme.cycle(idx, button == 1 ? -1 : 1);
-                        rebuild();
+                        setSel = idx;
+                        changeSetting(idx, button == 1 ? -1 : 1);
                         return true;
                     }
                     idx++;
@@ -923,8 +1063,7 @@ public class ChronicleScreen extends Screen {
         return super.mouseClicked(mx, my, button);
     }
 
-    @Override
-    public boolean mouseDragged(double mx, double my, int button, double dx, double dy) {
+    private boolean dragged(double mx, double my, int button, double dx, double dy) {
         if (button == 0 && draggingBar) {
             dragBarTo(my);
             return true;
@@ -937,9 +1076,45 @@ public class ChronicleScreen extends Screen {
         return super.mouseDragged(mx, my, button, dx, dy);
     }
 
-    @Override
-    public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
+    /** Номер строки настроек под курсором или -1. */
+    private int settingRowAt(double mx, double my) {
+        if (scope != SET || pages.isEmpty() || !inside(mx, my, cx(), ctop(), cw(), cheight())) return -1;
+        int y = ctop() - (int) scroll;
+        int idx = 0;
+        for (Row r : pages.get(sel).rows()) {
+            int h = rh(r);
+            if (r.kind() == Row.Kind.ROW) {
+                if (my >= y && my < y + h) return idx;
+                idx++;
+            }
+            y += h;
+        }
+        return -1;
+    }
+
+    private int settingCount() {
+        int n = 0;
+        if (!pages.isEmpty()) {
+            for (Row r : pages.get(sel).rows()) if (r.kind() == Row.Kind.ROW) n++;
+        }
+        return n;
+    }
+
+    /** Меняет настройку и сразу перестраивает окно: новый размер виден без перезапуска. */
+    private void changeSetting(int idx, int dir) {
+        Theme.cycle(idx, dir);
+        relayout();
+        rebuild();
+    }
+
+    private boolean scrolled(double mx, double my, double scrollX, double scrollY) {
         double d = scrollY != 0 ? scrollY : scrollX;
+        int row = settingRowAt(mx, my);
+        if (row >= 0) { // колесо над строкой настроек меняет значение (переключатели — только кликом/стрелками)
+            setSel = row;
+            if (!Theme.isToggle(row)) changeSetting(row, d > 0 ? 1 : -1);
+            return true;
+        }
         if (customView() && hasShiftDown()) {
             panX = Mth.clamp(panX - d * 28, 0.0, (double) maxPanX);
         } else {
@@ -973,21 +1148,27 @@ public class ChronicleScreen extends Screen {
             onClose();
             return true;
         }
+        boolean inSet = scope == SET;
+        boolean tabMod = hasShiftDown() || hasControlDown();
         switch (keyCode) {
             case GLFW.GLFW_KEY_UP -> {
-                if (!pages.isEmpty()) selectPage(Math.max(0, sel - 1));
+                if (inSet) setSel = Math.max(0, setSel - 1);
+                else if (!pages.isEmpty()) selectPage(Math.max(0, sel - 1));
                 return true;
             }
             case GLFW.GLFW_KEY_DOWN -> {
-                if (!pages.isEmpty()) selectPage(Math.min(pages.size() - 1, sel + 1));
+                if (inSet) setSel = Math.min(Math.max(0, settingCount() - 1), setSel + 1);
+                else if (!pages.isEmpty()) selectPage(Math.min(pages.size() - 1, sel + 1));
                 return true;
             }
             case GLFW.GLFW_KEY_LEFT -> {
-                stepTab(-1);
+                if (inSet && !tabMod) changeSetting(setSel, -1);
+                else stepTab(-1);
                 return true;
             }
             case GLFW.GLFW_KEY_RIGHT -> {
-                stepTab(1);
+                if (inSet && !tabMod) changeSetting(setSel, 1);
+                else stepTab(1);
                 return true;
             }
             case GLFW.GLFW_KEY_PAGE_UP -> {

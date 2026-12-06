@@ -2,7 +2,6 @@ package com.chronicle;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +18,8 @@ public final class Theme {
         public boolean replaceStats = true;
         public int advStyle = 0;
         public boolean round = false;
+        /** Размер окна статистики/достижений в процентах (70..130). */
+        public int uiScale = 100;
     }
 
     public static final String[] STYLE_KEYS = {"cards", "tree"};
@@ -33,10 +34,25 @@ public final class Theme {
     public static final String[] BG_KEYS = {"dark", "black", "navy", "forest", "wine", "gray"};
     public static final int[] OPACITY = {40, 55, 70, 85, 94, 100};
 
+    /** Номера настроек (порядок строк в окне и в списке модов). */
+    public static final int S_ACCENT = 0;
+    public static final int S_BG = 1;
+    public static final int S_OPACITY = 2;
+    public static final int S_DIM = 3;
+    public static final int S_REPL_ADV = 4;
+    public static final int S_REPL_STATS = 5;
+    public static final int S_STYLE = 6;
+    public static final int S_ROUND = 7;
+    public static final int S_SCALE = 8;
+    public static final int SETTINGS = 9;
+
+    /** Переключатель вкл/выкл (колесом мыши такие не листаются — только кликом). */
+    public static boolean isToggle(int setting) {
+        return setting == S_DIM || setting == S_REPL_ADV || setting == S_REPL_STATS || setting == S_ROUND;
+    }
+
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static Cfg cfg;
-
-    private Theme() {}
 
     private static Path file() {
         return FMLPaths.CONFIGDIR.get().resolve("chronicle-theme.json");
@@ -45,11 +61,13 @@ public final class Theme {
     public static synchronized Cfg cfg() {
         if (cfg == null) {
             cfg = new Cfg();
-            Path f = file();
-            if (Files.exists(f)) {
-                try (Reader r = Files.newBufferedReader(f, StandardCharsets.UTF_8)) {
-                    Cfg c = GSON.fromJson(r, Cfg.class);
-                    if (c != null) cfg = c;
+            Path p = file();
+            if (Files.exists(p)) {
+                try {
+                    Cfg loaded = GSON.fromJson(Files.readString(p, StandardCharsets.UTF_8), Cfg.class);
+                    if (loaded != null) {
+                        cfg = loaded;
+                    }
                 } catch (Exception ignored) {
                     // битый файл — остаются значения по умолчанию
                 }
@@ -58,22 +76,27 @@ public final class Theme {
             cfg.bg = Math.floorMod(cfg.bg, BGS.length);
             cfg.opacity = Math.max(0, Math.min(OPACITY.length - 1, cfg.opacity));
             cfg.advStyle = Math.floorMod(cfg.advStyle, STYLE_KEYS.length);
+            cfg.uiScale = Math.max(70, Math.min(130, cfg.uiScale <= 0 ? 100 : cfg.uiScale));
         }
         return cfg;
     }
 
-    /** Меняет настройку по номеру строки: 0 акцент, 1 фон, 2 прозрачность, 3 затемнение. */
+    /** Меняет настройку по номеру (константы S_*). */
     public static synchronized void cycle(int setting, int dir) {
         Cfg c = cfg();
         switch (setting) {
-            case 0 -> c.accent = Math.floorMod(c.accent + dir, ACCENTS.length);
-            case 1 -> c.bg = Math.floorMod(c.bg + dir, BGS.length);
-            case 2 -> c.opacity = Math.floorMod(c.opacity + dir, OPACITY.length);
-            case 3 -> c.dim = !c.dim;
-            case 4 -> c.replaceAdv = !c.replaceAdv;
-            case 5 -> c.replaceStats = !c.replaceStats;
-            case 6 -> c.advStyle = Math.floorMod(c.advStyle + dir, STYLE_KEYS.length);
-            case 7 -> c.round = !c.round;
+            case S_ACCENT -> c.accent = Math.floorMod(c.accent + dir, ACCENTS.length);
+            case S_BG -> c.bg = Math.floorMod(c.bg + dir, BGS.length);
+            case S_OPACITY -> c.opacity = Math.floorMod(c.opacity + dir, OPACITY.length);
+            case S_DIM -> c.dim = !c.dim;
+            case S_REPL_ADV -> c.replaceAdv = !c.replaceAdv;
+            case S_REPL_STATS -> c.replaceStats = !c.replaceStats;
+            case S_STYLE -> c.advStyle = Math.floorMod(c.advStyle + dir, STYLE_KEYS.length);
+            case S_ROUND -> c.round = !c.round;
+            case S_SCALE -> {
+                int v = c.uiScale + (dir >= 0 ? 10 : -10);
+                c.uiScale = v > 130 ? 70 : (v < 70 ? 130 : v);
+            }
             default -> {
                 return;
             }
@@ -83,6 +106,23 @@ public final class Theme {
         } catch (Exception ignored) {
             // не критично
         }
+    }
+
+    public static float scale() {
+        return cfg().uiScale / 100f;
+    }
+
+    public static boolean dim() {
+        return cfg().dim;
+    }
+
+    public static boolean round() {
+        return cfg().round;
+    }
+
+    /** Радиус скругления в пикселях: 3 при включённых скруглённых углах, иначе 0. */
+    public static int radius() {
+        return cfg().round ? 3 : 0;
     }
 
     private static int mix(int rgb, int to, float t) {

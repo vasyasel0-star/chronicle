@@ -97,7 +97,7 @@
   "chronicle.set.dim": "Dim the game behind",
   "chronicle.set.on": "On",
   "chronicle.set.off": "Off",
-  "chronicle.set.hint": "Click: next value, right click: previous",
+  "chronicle.set.hint": "Click / wheel / arrows ← →: change value, right click: back. ↑ ↓ select row",
   "chronicle.color.amber": "Amber",
   "chronicle.color.red": "Red",
   "chronicle.color.green": "Green",
@@ -202,5 +202,6 @@
   "chronicle.srch.dropped": "dropped",
   "chronicle.srch.killed": "killed",
   "chronicle.srch.killed_by": "killed you",
-  "chronicle.set.round": "Rounded corners"
+  "chronicle.set.round": "Rounded corners",
+  "chronicle.set.ui_scale": "Window size"
 }
